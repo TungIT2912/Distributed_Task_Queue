@@ -151,8 +151,6 @@ public class TasksController : ControllerBase
                 requestedStatus = request.Status
             });
 
-        // TODO: Verify the authenticated worker owns the task before updating status.
-        // TODO: Enforce transitions atomically in the service/database to avoid races.
         try
         {
             var task = await taskService.UpdateTaskStatusAsync(

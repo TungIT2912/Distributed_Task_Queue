@@ -1,6 +1,7 @@
 using Coordinator.Data;
 using Coordinator.DTOs;
 using Coordinator.Services;
+using Microsoft.EntityFrameworkCore;
 
 namespace Coordinator.Tests;
 
@@ -94,4 +95,5 @@ public class WorkerServiceTests
         Assert.That(listed.Single().TasksProcessed, Is.EqualTo(1));
         Assert.That(listed.Single().TasksFailed, Is.EqualTo(1));
     }
+   
 }

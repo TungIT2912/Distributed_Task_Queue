@@ -55,12 +55,25 @@ public class StaleTaskMonitor : BackgroundService
                 }
             }
 
-            task.Status = "Pending";
+            task.RetryCount += 1;
             task.WorkerId = null;
             task.StartedAt = null;
-            task.RetryCount += 1;
 
-            _logger.LogWarning("Task {TaskId} reassigned (retry #{Retry}) — worker went silent", task.TaskId, task.RetryCount);
+            if (task.RetryCount >= task.MaxRetries)
+            {
+                task.Status = "Failed";
+                task.ErrorMessage = "Task failed after maximum retries";
+                _logger.LogWarning(
+                    "Task {TaskId} failed after {Retry} retries",
+                    task.TaskId, task.RetryCount);
+            }
+            else
+            {
+                task.Status = "Pending";
+                _logger.LogWarning(
+                    "Task {TaskId} set back to Pending (retry #{Retry})",
+                    task.TaskId, task.RetryCount);
+            }
         }
 
         await db.SaveChangesAsync();

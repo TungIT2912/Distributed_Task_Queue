@@ -89,7 +89,7 @@ public class WorkerService
                         w.LastHeartbeat.Value >= cutoff &&
                         w.Status == "Active"
                     ? "Active"
-                    : "Offline",
+                    : "Inactive",
                 HostAddress = w.HostAddress,
                 Port = w.Port,
                 RegisteredAt = w.RegisteredAt,

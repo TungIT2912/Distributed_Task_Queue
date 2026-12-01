@@ -130,11 +130,14 @@ public class Worker : BackgroundService
             try
             {
                 await _coordinatorClient.SendHeartbeatAsync(_workerId);
+                var peers = await _coordinatorClient.GetActivePeersAsync();
+                var activeCount = peers.Count(p => p.Status == "Active");
+                _logger.LogInformation("Active peers: {Count}", activeCount);
                 await Task.Delay(TimeSpan.FromSeconds(30), stoppingToken);
             }
             catch (Exception ex)
             {
-                // Heartbeat is best-effort; don't spam logs when coordinator is down or app is shutting down
+                
                 if (!stoppingToken.IsCancellationRequested)
                 {
                     _logger.LogDebug(ex, "Error sending heartbeat");
@@ -360,7 +363,6 @@ public class Worker : BackgroundService
                 return;
             }
 
-            // Idempotency: if we've already completed this task, just ACK and stop.
             var doneKey = $"task:done:{task.TaskId}";
             var alreadyDone = await db.StringGetAsync(doneKey);
             if (alreadyDone.HasValue)
@@ -392,20 +394,16 @@ public class Worker : BackgroundService
             // Update task status to Processing only when the worker actually starts work
             await _coordinatorClient.UpdateTaskStatusAsync(task.TaskId, "Processing", _workerId, null, null, workerDbId);
 
-            // Process the task
             var result = await _taskProcessor.ProcessTaskAsync(task);
 
             if (result.Success)
             {
                 _logger.LogInformation("Task {TaskId} completed successfully", task.TaskId);
 
-                // Store result in Redis
                 await StoreTaskResultAsync(db, task.TaskId, result);
 
-                // Mark done (effectively-once)
                 await db.StringSetAsync(doneKey, "1", TimeSpan.FromHours(_doneKeyTtlHours));
 
-                // Update task status in coordinator
                 await _coordinatorClient.UpdateTaskStatusAsync(
                     task.TaskId,
                     "Completed",
@@ -418,10 +416,8 @@ public class Worker : BackgroundService
             {
                 _logger.LogWarning("Task {TaskId} failed: {Error}", task.TaskId, result.ErrorMessage);
 
-                // Handle retry logic
                 await HandleTaskFailureAsync(db, task, result);
 
-                // Update task status in coordinator
                 await _coordinatorClient.UpdateTaskStatusAsync(
                     task.TaskId,
                     "Failed",
@@ -430,16 +426,11 @@ public class Worker : BackgroundService
                     result.ErrorMessage,
                     workerDbId);
             }
-
-            // Acknowledge the message
             await AcknowledgeMessageAsync(db, entryId);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error processing message {EntryId}", entryId);
-
-            // Don't acknowledge on error - let it be retried
-            // The message will be claimed by another consumer after PENDING timeout
         }
     }
 
@@ -460,7 +451,6 @@ public class Worker : BackgroundService
         }
         catch
         {
-            // If console is not available, fall back to auto-processing (safer than deadlocking tasks)
             return true;
         }
     }
@@ -469,8 +459,6 @@ public class Worker : BackgroundService
     {
         try
         {
-            // Requeue by creating a new stream entry. This avoids "locking" the task to this consumer.
-            // Idempotency is still guaranteed by task:done:{taskId} check before completion.
             var now = DateTime.UtcNow;
             var values = new List<NameValueEntry>(originalMessage.Values.Length + 4);
 
@@ -532,11 +520,6 @@ public class Worker : BackgroundService
 
     private async Task HandleTaskFailureAsync(IDatabase db, TaskMessage task, TaskResult result)
     {
-        // For now, just log the failure
-        // In a production system, you might want to:
-        // 1. Check retry count
-        // 2. Move to a dead letter queue
-        // 3. Notify the coordinator
         _logger.LogWarning("Task {TaskId} failed and will be retried", task.TaskId);
     }
 
