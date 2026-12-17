@@ -9,6 +9,7 @@ using Coordinator.DTOs;
 using StackExchange.Redis;
 using Microsoft.OpenApi.Models;
 using System.Text.Json;
+using Coordinator.Health;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -16,12 +17,12 @@ builder.Services.AddControllers();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen(c =>
 {
-    c.SwaggerDoc("v1", new OpenApiInfo 
-    { 
-        Title = "Distributed Task Queue Coordinator API", 
-        Version = "v1" 
+    c.SwaggerDoc("v1", new OpenApiInfo
+    {
+        Title = "Distributed Task Queue Coordinator API",
+        Version = "v1"
     });
-    
+
     c.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
     {
         Description = "JWT Authorization header using the Bearer scheme. Example: \"Authorization: Bearer {token}\"",
@@ -30,7 +31,7 @@ builder.Services.AddSwaggerGen(c =>
         Type = SecuritySchemeType.ApiKey,
         Scheme = "Bearer"
     });
-    
+
     c.AddSecurityRequirement(new OpenApiSecurityRequirement
     {
         {
@@ -60,7 +61,14 @@ builder.Services.AddSingleton<IConnectionMultiplexer>(sp =>
 });
 
 var jwtSettings = builder.Configuration.GetSection("JwtSettings");
-var secretKey = jwtSettings["SecretKey"] ?? "YourSuperSecretKeyThatShouldBeAtLeast32CharactersLong!";
+var secretKey = jwtSettings["SecretKey"];
+
+if (string.IsNullOrWhiteSpace(secretKey) ||
+    Encoding.UTF8.GetByteCount(secretKey) < 32)
+{
+    throw new InvalidOperationException(
+        "JWT secret must contain at least 32 bytes.");
+}
 
 builder.Services.AddAuthentication(options =>
 {
@@ -99,6 +107,11 @@ builder.Services.AddCors(options =>
     });
 });
 
+builder.Services.AddHealthChecks()
+    .AddCheck<InfrastructureHealthCheck>(
+        "infrastructure",
+        timeout: TimeSpan.FromSeconds(4));
+
 var app = builder.Build();
 
 if (app.Environment.IsDevelopment())
@@ -113,23 +126,22 @@ app.UseAuthorization();
 
 using (var scope = app.Services.CreateScope())
 {
-    var dbContext = scope.ServiceProvider.GetRequiredService<ApplicationDbContext>();
-    dbContext.Database.EnsureCreated();
-    
-    // Create default admin user if not exists
-    if (!dbContext.Users.Any())
-    {
-        var adminUser = new User
-        {
-            Username = "admin",
-            Email = "admin@example.com",
-            PasswordHash = BCrypt.Net.BCrypt.HashPassword("admin123"),
-            Role = "Admin"
-        };
-        dbContext.Users.Add(adminUser);
-        dbContext.SaveChanges();
-    }
+    var dbContext = scope.ServiceProvider
+        .GetRequiredService<ApplicationDbContext>();
+
+    await dbContext.Database.MigrateAsync();
+
+    await DatabaseSeeder.SeedAsync(
+        dbContext,
+        app.Configuration);
 }
+
+app.MapGet("/health/live", () => Results.Ok(new
+{
+    status = "Alive"
+}));
+
+app.MapHealthChecks("/health/ready");
 
 app.MapControllers();
 

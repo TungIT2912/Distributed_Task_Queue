@@ -58,7 +58,7 @@ public class AuthService
     public async Task<AuthResponse?> LoginAsync(LoginRequest request)
     {
         var user = await _context.Users.FirstOrDefaultAsync(u => u.Username == request.Username);
-        
+
         if (user == null || !BCrypt.Net.BCrypt.Verify(request.Password, user.PasswordHash))
         {
             return null;
@@ -73,7 +73,14 @@ public class AuthService
     private async Task<AuthResponse> GenerateTokenAsync(User user)
     {
         var jwtSettings = _configuration.GetSection("JwtSettings");
-        var secretKey = jwtSettings["SecretKey"] ?? "YourSuperSecretKeyThatShouldBeAtLeast32CharactersLong!";
+        var secretKey = jwtSettings["SecretKey"];
+
+        if (string.IsNullOrWhiteSpace(secretKey) ||
+            Encoding.UTF8.GetByteCount(secretKey) < 32)
+        {
+            throw new InvalidOperationException(
+                "JWT secret is missing or invalid.");
+        }
         var issuer = jwtSettings["Issuer"] ?? "DistributedTaskQueue";
         var audience = jwtSettings["Audience"] ?? "DistributedTaskQueue";
         var expirationMinutes = int.Parse(jwtSettings["ExpirationMinutes"] ?? "60");
