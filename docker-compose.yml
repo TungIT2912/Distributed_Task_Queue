@@ -1,13 +1,37 @@
-version: '3.8'
 
 services:
+  mysql:
+    image: mysql:8.0
+    environment:
+      MYSQL_DATABASE: ${MYSQL_DATABASE:?required}
+      MYSQL_USER: ${MYSQL_USER:?required}
+      MYSQL_PASSWORD: ${MYSQL_PASSWORD:?required}
+      MYSQL_ROOT_PASSWORD: ${MYSQL_ROOT_PASSWORD:?required}
+    volumes:
+      - mysql-data:/var/lib/mysql
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - mysql --user="$$MYSQL_USER" --password="$$MYSQL_PASSWORD" --database="$$MYSQL_DATABASE" -e "SELECT 1"
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 30s
+    restart: unless-stopped
+    networks:
+      - task-queue-network
+
   redis:
     image: redis:7-alpine
-    ports:
-      - "6379:6379"
     volumes:
       - redis-data:/data
     command: redis-server --appendonly yes
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
     networks:
       - task-queue-network
 
@@ -18,13 +42,26 @@ services:
     ports:
       - "5280:8080"
     environment:
-      - ASPNETCORE_ENVIRONMENT=Development
-      # Option B: Use MySQL from Laragon running on the HOST machine
-      # Ensure Laragon MySQL is running and listening on 3306.
-      - ConnectionStrings__DefaultConnection=Server=host.docker.internal;Port=3306;Database=DistributedTaskQueue;User=root;Password=;
-      - Redis__ConnectionString=redis:6379
+      ASPNETCORE_ENVIRONMENT: Development
+      ConnectionStrings__DefaultConnection: "Server=mysql;Port=3306;Database=${MYSQL_DATABASE};User=${MYSQL_USER};Password=${MYSQL_PASSWORD};"
+      Redis__ConnectionString: redis:6379
+      JwtSettings__SecretKey: ${JWT_SECRET_KEY:?required}
+      Bootstrap__AdminUsername: ${ADMIN_USERNAME:?required}
+      Bootstrap__AdminPassword: ${ADMIN_PASSWORD:?required}
+      Bootstrap__WorkerUsername: ${WORKER_USERNAME:?required}
+      Bootstrap__WorkerPassword: ${WORKER_PASSWORD:?required}
     depends_on:
-      - redis
+      mysql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:8080/health/ready"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+    restart: unless-stopped
     networks:
       - task-queue-network
 
@@ -35,7 +72,8 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - coordinator
+      coordinator:
+        condition: service_healthy
     networks:
       - task-queue-network
 
@@ -44,14 +82,19 @@ services:
       context: .
       dockerfile: WorkerNode/Dockerfile
     environment:
-      - Worker__WorkerId=worker-1
-      - Worker__HostAddress=worker-node-1
-      - Worker__Port=8080
-      - Coordinator__BaseUrl=http://coordinator:8080
-      - Redis__ConnectionString=redis:6379
+      Worker__WorkerId: worker-1
+      Worker__HostAddress: worker-node-1
+      Worker__Port: 8080
+      Worker__Username: ${WORKER_USERNAME}
+      Worker__Password: ${WORKER_PASSWORD}
+      Coordinator__BaseUrl: http://coordinator:8080
+      Redis__ConnectionString: redis:6379
     depends_on:
-      - coordinator
-      - redis
+      coordinator:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
     networks:
       - task-queue-network
 
@@ -60,21 +103,26 @@ services:
       context: .
       dockerfile: WorkerNode/Dockerfile
     environment:
-      - Worker__WorkerId=worker-2
-      - Worker__HostAddress=worker-node-2
-      - Worker__Port=8080
-      - Coordinator__BaseUrl=http://coordinator:8080
-      - Redis__ConnectionString=redis:6379
+      Worker__WorkerId: worker-2
+      Worker__HostAddress: worker-node-2
+      Worker__Port: 8080
+      Worker__Username: ${WORKER_USERNAME}
+      Worker__Password: ${WORKER_PASSWORD}
+      Coordinator__BaseUrl: http://coordinator:8080
+      Redis__ConnectionString: redis:6379
     depends_on:
-      - coordinator
-      - redis
+      coordinator:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    restart: unless-stopped
     networks:
       - task-queue-network
 
 volumes:
+  mysql-data:
   redis-data:
 
 networks:
   task-queue-network:
     driver: bridge
-
