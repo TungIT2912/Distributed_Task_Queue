@@ -10,14 +10,14 @@ public class Task
 
     [Required]
     [MaxLength(100)]
-    public string TaskId { get; set; } = string.Empty; // Unique identifier for the task
+    public string TaskId { get; set; } = string.Empty;
 
     [Required]
     [MaxLength(50)]
-    public string Status { get; set; } = "Pending"; // Pending, Processing, Completed, Failed, Reassigned
+    public string Status { get; set; } = "Pending";
 
     [Required]
-    public string Payload { get; set; } = string.Empty; // JSON payload of the task
+    public string Payload { get; set; } = string.Empty;
 
     [MaxLength(50)]
     public string TaskType { get; set; } = "Default";

@@ -43,7 +43,11 @@ public class Worker : BackgroundService
         _coordinatorClient = coordinatorClient;
 
         var workerConfig = _configuration.GetSection("Worker");
-        _workerId = workerConfig["WorkerId"] ?? $"worker-{Guid.NewGuid()}";
+        var configuredWorkerId = workerConfig["WorkerId"];
+
+        _workerId = string.IsNullOrWhiteSpace(configuredWorkerId)
+            ? $"worker-{Guid.NewGuid():N}"
+            : configuredWorkerId.Trim();
         _mode = (workerConfig["Mode"] ?? "auto").Trim().ToLowerInvariant();
         _interactiveRequeueOnSkip = bool.TryParse(workerConfig["InteractiveRequeueOnSkip"], out var requeue) ? requeue : true;
         _interactiveDisableAutoClaim = bool.TryParse(workerConfig["InteractiveDisableAutoClaim"], out var disableAutoClaim) ? disableAutoClaim : false;
@@ -51,7 +55,14 @@ public class Worker : BackgroundService
         var queueConfig = _configuration.GetSection("TaskQueue");
         _streamName = queueConfig["StreamName"] ?? "task-queue";
         _consumerGroup = queueConfig["ConsumerGroup"] ?? "worker-group";
-        _consumerName = queueConfig["ConsumerName"] ?? _workerId;
+        var configuredConsumerName = queueConfig["ConsumerName"];
+
+        var consumerPrefix =
+            string.IsNullOrWhiteSpace(configuredConsumerName)
+                ? _workerId
+                : configuredConsumerName.Trim();
+
+        _consumerName = $"{consumerPrefix}-{Guid.NewGuid():N}";
         _batchSize = int.Parse(queueConfig["BatchSize"] ?? "10");
         _blockTimeMs = int.Parse(queueConfig["BlockTimeMs"] ?? "5000");
         _autoClaimIntervalMs = int.Parse(queueConfig["AutoClaimIntervalMs"] ?? "5000");
@@ -67,20 +78,24 @@ public class Worker : BackgroundService
         var workerUsername = _configuration["Worker:Username"];
         var workerPassword = _configuration["Worker:Password"];
 
-        if (!string.IsNullOrEmpty(workerUsername))
+        if (string.IsNullOrWhiteSpace(workerUsername) ||
+            string.IsNullOrWhiteSpace(workerPassword))
         {
-            var token = await _coordinatorClient.LoginAndGetTokenAsync(workerUsername, workerPassword);
-            if (token == null)
-            {
-                _logger.LogError("Worker failed to authenticate. Stopping.");
-                return;
-            }
-            _logger.LogInformation("Worker authenticated successfully");
+            throw new InvalidOperationException(
+                "Worker username and password must be configured.");
         }
-        else
+
+        var token = await _coordinatorClient.LoginAndGetTokenAsync(
+            workerUsername,
+            workerPassword);
+
+        if (string.IsNullOrWhiteSpace(token))
         {
-            _logger.LogWarning("No Worker:Username configured. Skipping authentication.");
+            throw new InvalidOperationException(
+                "Worker failed to authenticate.");
         }
+
+        _logger.LogInformation("Worker authenticated successfully");
 
         var hostAddress = _configuration.GetSection("Worker")["HostAddress"];
         var port = int.Parse(_configuration.GetSection("Worker")["Port"] ?? "0");
@@ -110,7 +125,8 @@ public class Worker : BackgroundService
         try
         {
             var db = _redis.GetDatabase();
-            await db.StreamCreateConsumerGroupAsync(_streamName, _consumerGroup, StreamPosition.NewMessages);
+            await db.StreamCreateConsumerGroupAsync(_streamName, _consumerGroup, "0-0");
+            _logger.LogInformation("Worker initialized. WorkerId: {WorkerId}, ConsumerName: {ConsumerName}", _workerId, _consumerName);
             _logger.LogInformation("Consumer group {Group} initialized", _consumerGroup);
         }
         catch (RedisServerException ex) when (ex.Message.Contains("BUSYGROUP"))
@@ -137,7 +153,7 @@ public class Worker : BackgroundService
             }
             catch (Exception ex)
             {
-                
+
                 if (!stoppingToken.IsCancellationRequested)
                 {
                     _logger.LogDebug(ex, "Error sending heartbeat");
@@ -227,8 +243,6 @@ public class Worker : BackgroundService
 
     private async Task<List<StreamEntry>> AutoClaimPendingAsync(IDatabase db, CancellationToken stoppingToken)
     {
-        // Uses Redis XAUTOCLAIM to recover PENDING messages that have been idle too long.
-        // Reply format: [nextStartId, [ [id, [field, value, ...]], ... ], [deletedId, ...]]
         var result = await db.ExecuteAsync(
             "XAUTOCLAIM",
             _streamName,
@@ -284,9 +298,6 @@ public class Worker : BackgroundService
                 continue;
             }
 
-            // Handle both possible shapes:
-            // - [field, value, field, value, ...]
-            // - [[field,value],[field,value],...]
             var valuesArr = (RedisResult[]?)valuesObj;
             if (valuesArr == null)
             {
